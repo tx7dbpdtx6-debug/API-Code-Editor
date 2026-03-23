@@ -8,7 +8,7 @@ import { logger } from "./lib/logger";
 import type { Express } from "express";
 
 const SOLANA_ADDRESS = "cgLpK19XWUXELx3oT8SeWQfXyuaGfxNkTZ8wUSpjqb7";
-const LOGO_PATH = path.resolve("/home/runner/workspace/attached_assets/IMG_0670_1774194283796.jpeg");
+const LOGO_PATH = path.resolve("/home/runner/workspace/attached_assets/IMG_0671_1774275554762.jpeg");
 
 type UserState =
   | "idle"
