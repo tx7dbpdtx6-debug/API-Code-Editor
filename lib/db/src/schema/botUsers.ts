@@ -9,6 +9,7 @@ export const botUsers = pgTable("bot_users", {
   firstName: text("first_name"),
   balanceSol: text("balance_sol").notNull().default("0"),
   totalReferrals: integer("total_referrals").notNull().default(0),
+  languageCode: text("language_code").notNull().default("en"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
 

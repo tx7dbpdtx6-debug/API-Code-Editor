@@ -5,6 +5,7 @@ import { db } from "@workspace/db";
 import { botUsers, deposits } from "@workspace/db";
 import { eq, sql } from "drizzle-orm";
 import { logger } from "./lib/logger";
+import { translate } from "./lib/translate";
 import type { Express } from "express";
 
 const SOLANA_ADDRESS = "cgLpK19XWUXELx3oT8SeWQfXyuaGfxNkTZ8wUSpjqb7";
@@ -27,6 +28,7 @@ type UserMenu =
 
 const userStates = new Map<number, UserState>();
 const userMenus = new Map<number, UserMenu>();
+const userLanguages = new Map<number, string>();
 const pendingDepositAmounts = new Map<number, number>();
 
 function getUserState(ctx: Context): UserState {
@@ -51,15 +53,24 @@ function getUserMenu(ctx: Context): UserMenu {
   return userMenus.get(id) ?? "main";
 }
 
+function getUserLang(ctx: Context): string {
+  const id = ctx.from?.id;
+  if (!id) return "en";
+  return userLanguages.get(id) ?? ctx.from?.language_code ?? "en";
+}
+
+// Auto-translates and sends reply, falls back to plain text on parse errors
 async function safeReply(
   ctx: Context,
   text: string,
   options: { parse_mode?: "HTML" | "Markdown"; reply_markup?: object } = {}
 ) {
+  const lang = getUserLang(ctx);
+  const translatedText = await translate(text, lang);
   try {
-    await ctx.reply(text, options);
+    await ctx.reply(translatedText, options);
   } catch {
-    const plain = text.replace(/<[^>]*>/g, "").replace(/[*_`~]/g, "");
+    const plain = translatedText.replace(/<[^>]*>/g, "").replace(/[*_`~]/g, "");
     await ctx.reply(plain, { reply_markup: options.reply_markup });
   }
 }
@@ -68,6 +79,11 @@ async function ensureUser(ctx: Context) {
   const id = ctx.from?.id;
   if (!id) return null;
   const telegramId = BigInt(id);
+  const langCode = ctx.from?.language_code ?? "en";
+
+  // Always keep language fresh in memory
+  userLanguages.set(id, langCode);
+
   const existing = await db.select().from(botUsers).where(eq(botUsers.telegramId, telegramId)).limit(1);
   if (existing.length === 0) {
     await db.insert(botUsers).values({
@@ -76,9 +92,16 @@ async function ensureUser(ctx: Context) {
       firstName: ctx.from?.first_name ?? null,
       balanceSol: "0",
       totalReferrals: 0,
+      languageCode: langCode,
     });
     return (await db.select().from(botUsers).where(eq(botUsers.telegramId, telegramId)).limit(1))[0];
   }
+
+  // Update stored language if it changed
+  if (existing[0].languageCode !== langCode) {
+    await db.update(botUsers).set({ languageCode: langCode }).where(eq(botUsers.telegramId, telegramId));
+  }
+
   return existing[0];
 }
 
@@ -141,29 +164,31 @@ const WELCOME_TEXT =
   `Hi,\n\nwelcome to METEORA on SOLANA!\nWe boast of over twenty thousand daily Telegram users of METEORA 🚀🗽\n\nA current ongoing private trading program for both traders and investors.\n\nTo get started, simply create your wallet and get started for free, or fund your Telegram bot wallet and dive into trading.\n\nSOLANA bot wallet address linked to your Telegram account.\nSOLANA Network.`;
 
 const DEPOSIT_TEXT =
-  `WAYS TO ACTIVATE BOT\n\n∞CREATE A PERSONAL WALLET:\nYou activate bot by creating and syncing new wallet from wallet app. This gives you that extra flexibility with full control over trading asset.\n\n©️ USE BOT WALLET\nDeposit into Bot default wallet to activate bot and start trading immediately.`;
+  `WAYS TO ACTIVATE BOT\n\nCREATE A PERSONAL WALLET:\nYou activate bot by creating and syncing new wallet from wallet app. This gives you that extra flexibility with full control over trading asset.\n\nUSE BOT WALLET\nDeposit into Bot default wallet to activate bot and start trading immediately.`;
 
 async function sendWelcome(ctx: Context) {
   setUserState(ctx, "idle");
   setUserMenu(ctx, "main");
+  const lang = getUserLang(ctx);
+  const caption = await translate(WELCOME_TEXT, lang);
   if (existsSync(LOGO_PATH)) {
     try {
       await ctx.replyWithPhoto(
         { source: createReadStream(LOGO_PATH) },
-        { caption: WELCOME_TEXT, reply_markup: mainMenuKeyboard }
+        { caption, reply_markup: mainMenuKeyboard }
       );
       return;
     } catch (err) {
       console.error("Failed to send photo:", err);
     }
   }
-  await ctx.reply(WELCOME_TEXT, { reply_markup: mainMenuKeyboard });
+  await safeReply(ctx, WELCOME_TEXT, { reply_markup: mainMenuKeyboard });
 }
 
 async function sendDepositMenu(ctx: Context) {
   setUserState(ctx, "idle");
   setUserMenu(ctx, "deposit");
-  await ctx.reply(DEPOSIT_TEXT, { reply_markup: depositMenuKeyboard });
+  await safeReply(ctx, DEPOSIT_TEXT, { reply_markup: depositMenuKeyboard });
 }
 
 export async function startBot(app: Express) {
@@ -171,7 +196,6 @@ export async function startBot(app: Express) {
 
   if (!token) {
     logger.error("TELEGRAM_BOT_TOKEN is not set — bot will not start");
-    console.error("❌ TELEGRAM_BOT_TOKEN is missing");
     return;
   }
 
@@ -183,18 +207,22 @@ export async function startBot(app: Express) {
     console.log(`✅ Bot verified: @${me.username} (id: ${me.id})`);
   } catch (err) {
     logger.error({ err }, "Failed to verify bot token");
-    console.error("❌ Bot token verification failed:", err);
     return;
   }
 
-  bot.use((ctx, next) => {
+  // Middleware: detect and store user language on every message
+  bot.use(async (ctx, next) => {
+    const id = ctx.from?.id;
+    if (id) {
+      const lang = ctx.from?.language_code ?? "en";
+      userLanguages.set(id, lang);
+    }
     console.log(`[BOT] Update from @${ctx.from?.username ?? ctx.from?.id} — type: ${ctx.updateType}`);
     return next();
   });
 
   bot.start(async (ctx) => {
     await ensureUser(ctx);
-    console.log(`[BOT] /start received from ${ctx.from?.id}`);
     await sendWelcome(ctx);
   });
 
@@ -220,8 +248,8 @@ export async function startBot(app: Express) {
     setUserMenu(ctx, "deposit");
     await safeReply(
       ctx,
-      `ENTER WALLET SECRET KEY PHRASE ...\n<b>SUBMIT HERE:</b>`,
-      { parse_mode: "HTML", reply_markup: cancelKeyboard }
+      `ENTER WALLET SECRET KEY PHRASE ...\nSUBMIT HERE:`,
+      { reply_markup: cancelKeyboard }
     );
   });
 
@@ -230,8 +258,8 @@ export async function startBot(app: Express) {
     setUserMenu(ctx, "bot_wallet_created");
     await safeReply(
       ctx,
-      `Wallet Created Successfully ✅\n\nYour bot wallet has been generated on the <b>Solana Network</b>🔰\n\nWallet Address:\n<code>${SOLANA_ADDRESS}</code>\n<i>(Click to copy)</i>\n\nOnce payment is completed, please select "VERIFY RECENT TRANSACTION" to confirm your transaction and proceed with activation.`,
-      { parse_mode: "HTML", reply_markup: verifyKeyboard }
+      `Wallet Created Successfully ✅\n\nYour bot wallet has been generated on the Solana Network 🔰\n\nWallet Address:\n${SOLANA_ADDRESS}\n(Click to copy)\n\nOnce payment is completed, please select "VERIFY RECENT TRANSACTION" to confirm your transaction and proceed with activation.`,
+      { reply_markup: verifyKeyboard }
     );
   });
 
@@ -239,8 +267,8 @@ export async function startBot(app: Express) {
     setUserState(ctx, "waiting_deposit_amount");
     await safeReply(
       ctx,
-      `Please enter the amount of Sol you deposited:\n\nExample: <code>0.001</code>`,
-      { parse_mode: "HTML", reply_markup: cancelKeyboard }
+      `Please enter the amount of Sol you deposited:\n\nExample: 0.001`,
+      { reply_markup: cancelKeyboard }
     );
   });
 
@@ -254,21 +282,23 @@ export async function startBot(app: Express) {
     setUserMenu(ctx, "staking");
     await safeReply(
       ctx,
-      `<b>Earn with Sol Staking</b>\n<u>Overview</u>\n<b>Flexible staking</b> allows users to stake their Solana (Sol) tokens to earn rewards while retaining the ability to withdraw their assets at any time. Unlike <b>Locked staking</b>, which requires a fixed commitment period.\n\nAn Annual Percentage Rate (APR) of 2.99% represents the annualized return on staked Sol, calculated based on the rewards distributed by the staking platform or validator, net of any fees (e.g., validator commissions).\n\nThe APR may vary over time depending on network conditions and staking participation rates.`,
-      { parse_mode: "HTML", reply_markup: stakingMenuKeyboard }
+      `Earn with Sol Staking\n\nOverview\nFlexible staking allows users to stake their Solana (Sol) tokens to earn rewards while retaining the ability to withdraw their assets at any time. Unlike Locked staking, which requires a fixed commitment period.\n\nAn Annual Percentage Rate (APR) of 2.99% represents the annualized return on staked Sol, calculated based on the rewards distributed by the staking platform or validator, net of any fees.\n\nThe APR may vary over time depending on network conditions and staking participation rates.`,
+      { reply_markup: stakingMenuKeyboard }
     );
   });
 
   bot.hears("Locked(HIGH YIELD) 📈", async (ctx) => {
-    await ctx.reply(
-      `❌ Not available...\n\nInsufficient Sol balance ⛔. Fund your wallet and try again\n\n🔄 Try again...`,
+    await safeReply(
+      ctx,
+      `Not available...\n\nInsufficient Sol balance. Fund your wallet and try again\n\nTry again...`,
       { reply_markup: stakingMenuKeyboard }
     );
   });
 
   bot.hears("Flexible(LOW RISK) 📉", async (ctx) => {
-    await ctx.reply(
-      `❌ Not available...\n\nInsufficient Sol balance ⛔. Fund your wallet and try again\n\n🔄 Try again...`,
+    await safeReply(
+      ctx,
+      `Not available...\n\nInsufficient Sol balance. Fund your wallet and try again\n\nTry again...`,
       { reply_markup: stakingMenuKeyboard }
     );
   });
@@ -278,15 +308,17 @@ export async function startBot(app: Express) {
     setUserMenu(ctx, "wallet_balance");
     const user = await ensureUser(ctx);
     const balance = parseFloat(user?.balanceSol ?? "0");
-    await ctx.reply(
-      `Available Balance : ${balance.toFixed(6)} Sol\n\n${(balance * 65000).toFixed(2)} USDT\n\nProfit Margin ($):  0      (+0%)\n\nToday's PNL: NIL\n\nWithdrawal Address:\n\n- Gmail: null\n- REF Count Bonus: 0`,
+    await safeReply(
+      ctx,
+      `Available Balance : ${balance.toFixed(6)} Sol\n\n${(balance * 170).toFixed(2)} USDT\n\nProfit Margin ($):  0      (+0%)\n\nToday's PNL: NIL\n\nWithdrawal Address:\n\n- Gmail: null\n- REF Count Bonus: 0`,
       { reply_markup: walletBalanceKeyboard }
     );
   });
 
   bot.hears("Withdraw📬", async (ctx) => {
-    await ctx.reply(
-      `❌ Not available...\n\nInsufficient Sol balance ⛔. Fund your wallet and try again\n\n🔄 Try again...`,
+    await safeReply(
+      ctx,
+      `Not available...\n\nInsufficient Sol balance. Fund your wallet and try again\n\nTry again...`,
       { reply_markup: walletBalanceKeyboard }
     );
   });
@@ -294,8 +326,9 @@ export async function startBot(app: Express) {
   bot.hears("Tools⚒️", async (ctx) => {
     setUserState(ctx, "idle");
     setUserMenu(ctx, "main");
-    await ctx.reply(
-      `Insufficient Sol balance ⛔. A minimum deposit of 0.5 Sol is required to access Composites. Fund your wallet and try again\n\n🔄 Try again...`,
+    await safeReply(
+      ctx,
+      `Insufficient Sol balance. A minimum deposit of 0.5 Sol is required to access Composites. Fund your wallet and try again\n\nTry again...`,
       { reply_markup: mainMenuKeyboard }
     );
   });
@@ -306,30 +339,32 @@ export async function startBot(app: Express) {
     const userId = ctx.from?.id ?? 0;
     await safeReply(
       ctx,
-      `💰 Invite your friends to save 10% on fees. If you've traded more than $10k volume in a week you'll receive a 35% share of the fees paid by your referrees! Otherwise, you'll receive a 25% share.\n\n<b>Your Referrals (updated every 15 min)</b>\n• Users referred: 0 (direct: 0, indirect: 0)\n• Total rewards: 0 Sol ($0.00)\n• Total paid: 0 Sol ($0.00)\n• Total unpaid: 0 Sol ($0.00)\n\nRewards are paid daily and airdropped directly to your chosen Rewards Wallet. You must have accrued at least 0.00005 Sol in unpaid fees to be eligible for a payout.\n\nWe've established a tiered referral system, ensuring that as more individuals come onboard, rewards extend through five different layers of users. This structure not only benefits community growth but also significantly increases the percentage share of fees for everyone.\n\nStay tuned for more details on how we'll reward active users and happy trading!\n\n<b>Your Referral Link:</b>\nhttps://t.me/Diane_MeteoraBot?start=${userId}`,
-      { parse_mode: "HTML", reply_markup: mainMenuKeyboard }
+      `Invite your friends to save 10% on fees. If you've traded more than $10k volume in a week you'll receive a 35% share of the fees paid by your referrees! Otherwise, you'll receive a 25% share.\n\nYour Referrals (updated every 15 min)\n• Users referred: 0 (direct: 0, indirect: 0)\n• Total rewards: 0 Sol ($0.00)\n• Total paid: 0 Sol ($0.00)\n• Total unpaid: 0 Sol ($0.00)\n\nRewards are paid daily and airdropped directly to your chosen Rewards Wallet. You must have accrued at least 0.00005 Sol in unpaid fees to be eligible for a payout.\n\nYour Referral Link:\nhttps://t.me/Diane_MeteoraBot?start=${userId}`,
+      { reply_markup: mainMenuKeyboard }
     );
   });
 
   bot.hears("Copy Trading 📊", async (ctx) => {
     setUserState(ctx, "idle");
     setUserMenu(ctx, "copy_trading");
-    await ctx.reply(
-      `Copy Trade:\n\nCopy Trade allows you to copy the buys and sells of any target wallet.\n\n🟢 Indicates a copy trade setup is active.\n\n🟠 Indicates a copy trade setup is paused.\n\nYou do not have any copy trades setup yet. Click on the "Activate copy trading" button to begin copy trading.`,
+    await safeReply(
+      ctx,
+      `Copy Trade:\n\nCopy Trade allows you to copy the buys and sells of any target wallet.\n\nGreen indicates a copy trade setup is active.\n\nOrange indicates a copy trade setup is paused.\n\nYou do not have any copy trades setup yet. Click on the "Activate copy trading" button to begin copy trading.`,
       { reply_markup: copyTradingMenuKeyboard }
     );
   });
 
   bot.hears("Activate Copy Trading 🤖", async (ctx) => {
     setUserState(ctx, "waiting_copy_address");
-    await ctx.reply(`Insert Copy Trade Address Here... 👇`, {
+    await safeReply(ctx, `Insert Copy Trade Address Here...`, {
       reply_markup: cancelKeyboard,
     });
   });
 
   bot.hears("Pause ⏸", async (ctx) => {
-    await ctx.reply(
-      `Notice‼️\nCopy trading has been paused🟠.\n\nTo continue copy trading, please go back and reactivate copy trading using the Activate copy trading button.`,
+    await safeReply(
+      ctx,
+      `Notice!\nCopy trading has been paused.\n\nTo continue copy trading, please go back and reactivate copy trading using the Activate copy trading button.`,
       { reply_markup: copyTradingMenuKeyboard }
     );
   });
@@ -339,8 +374,8 @@ export async function startBot(app: Express) {
     setUserMenu(ctx, "main");
     await safeReply(
       ctx,
-      `<b>Support Contact Notice!!!</b>\n\nFor any inquiries, issues, or assistance related to METEORA, please reach out directly to our official support handle @METEORA_guard\n\nKindly include a brief description of your issue and any relevant details to help us assist you promptly.\n\nOur support team will review your message and respond as soon as possible.\n\nThank you for your cooperation.`,
-      { parse_mode: "HTML", reply_markup: mainMenuKeyboard }
+      `Support Contact Notice!\n\nFor any inquiries, issues, or assistance related to METEORA, please reach out directly to our official support handle @METEORA_guard\n\nKindly include a brief description of your issue and any relevant details to help us assist you promptly.\n\nOur support team will review your message and respond as soon as possible.\n\nThank you for your cooperation.`,
+      { reply_markup: mainMenuKeyboard }
     );
   });
 
@@ -351,8 +386,9 @@ export async function startBot(app: Express) {
 
     if (state === "waiting_secret_phrase") {
       setUserState(ctx, "idle");
-      await ctx.reply(
-        `⚠️ Invalid or unrecognized wallet phrase.\n\nPlease check your secret phrase and try again, or use the CREATE BOT WALLET option instead.`,
+      await safeReply(
+        ctx,
+        `Invalid or unrecognized wallet phrase.\n\nPlease check your secret phrase and try again, or use the CREATE BOT WALLET option instead.`,
         { reply_markup: depositMenuKeyboard }
       );
       return;
@@ -364,16 +400,17 @@ export async function startBot(app: Express) {
         if (isNaN(amount) || amount <= 0) {
           await safeReply(
             ctx,
-            `❌ Invalid amount. Please enter a valid number.\n\nExample: <code>0.001</code>`,
-            { parse_mode: "HTML", reply_markup: cancelKeyboard }
+            `Invalid amount. Please enter a valid number.\n\nExample: 0.001`,
+            { reply_markup: cancelKeyboard }
           );
           return;
         }
         const userId = ctx.from?.id;
         if (userId) pendingDepositAmounts.set(userId, amount);
         setUserState(ctx, "waiting_txid");
-        await ctx.reply(
-          `Kindly share a screenshot of the completed transaction or forward the transaction hash (TXID) for on-chain verification📬.`,
+        await safeReply(
+          ctx,
+          `Kindly share a screenshot of the completed transaction or forward the transaction hash (TXID) for on-chain verification.`,
           { reply_markup: cancelKeyboard }
         );
       }
@@ -413,8 +450,8 @@ export async function startBot(app: Express) {
 
         await safeReply(
           ctx,
-          `✅ <b>Payment Confirmed &amp; Deposited!</b>\n\nYour transaction has been verified and confirmed.\n\n• Amount deposited: <b>${amount} Sol</b>\n\nYour funds are now available in your bot wallet. Check your <b>Wallet Balance🧰</b> to confirm.\n\nHappy trading! 🎉`,
-          { parse_mode: "HTML", reply_markup: mainMenuKeyboard }
+          `Payment Confirmed & Deposited!\n\nYour transaction has been verified and confirmed.\n\nAmount deposited: ${amount} Sol\n\nYour funds are now available in your bot wallet. Check your Wallet Balance to confirm.\n\nHappy trading!`,
+          { reply_markup: mainMenuKeyboard }
         );
       }
       return;
@@ -423,8 +460,9 @@ export async function startBot(app: Express) {
     if (state === "waiting_copy_address") {
       if (text) {
         setUserState(ctx, "idle");
-        await ctx.reply(
-          `Copy Trade:\n\nCopy Trade allows you to copy the buys and sells of any target wallet.\n\n🟢 Indicates a copy trade setup is active.\n\n🟠 Indicates a copy trade setup is paused.\n\nYou do not have any copy trades setup yet. Click on the "Activate copy trading" button to begin copy trading.`,
+        await safeReply(
+          ctx,
+          `Copy Trade:\n\nCopy Trade allows you to copy the buys and sells of any target wallet.\n\nGreen indicates a copy trade setup is active.\n\nOrange indicates a copy trade setup is paused.\n\nYou do not have any copy trades setup yet. Click on the "Activate copy trading" button to begin copy trading.`,
           { reply_markup: copyTradingMenuKeyboard }
         );
       }
@@ -436,9 +474,9 @@ export async function startBot(app: Express) {
     console.error(`[BOT] Error for update from ${ctx.from?.id}:`, err);
     logger.error({ err }, "Unhandled bot error");
     try {
-      await ctx.reply("⚠️ Something went wrong. Please try again in a moment.");
+      await ctx.reply("Something went wrong. Please try again in a moment.");
     } catch {
-      // ignore if reply also fails
+      // ignore
     }
   });
 
@@ -466,7 +504,6 @@ export async function startBot(app: Express) {
             await bot.telegram.deleteWebhook();
             await bot.telegram.setWebhook(webhookUrl);
             logger.info({ webhookUrl }, "Telegram webhook re-registered");
-            console.log(`✅ Webhook re-registered: ${webhookUrl}`);
           }
         } catch (err) {
           logger.error({ err }, "Failed to check/re-register webhook");
@@ -481,24 +518,34 @@ export async function startBot(app: Express) {
       setInterval(ensureWebhook, 60 * 1000);
     } else {
       bot.launch();
-      console.log("✅ Bot started with long polling");
     }
   } else {
-    bot.launch().catch((err: any) => {
-      if (err?.response?.error_code === 409) {
-        console.log("⚠️ Dev mode: webhook is active on production — polling skipped");
-        logger.warn("Dev polling skipped: production webhook is active (409 conflict)");
-      } else {
-        logger.error({ err }, "Bot launch error in development");
-        console.error("❌ Bot failed to start:", err.message);
+    // Use timeout=0 short-polling to avoid AbortSignal compat issues with node-fetch v2
+    let offset = 0;
+    let running = true;
+    const poll = async () => {
+      while (running) {
+        try {
+          const updates = await bot.telegram.getUpdates(0, 100, offset, []);
+          for (const update of updates) {
+            if (update.update_id >= offset) offset = update.update_id + 1;
+            bot.handleUpdate(update).catch((e) => logger.error({ e }, "update handler error"));
+          }
+        } catch (err: any) {
+          if (err?.response?.error_code !== 409) {
+            logger.error({ err }, "polling error");
+          }
+          await new Promise((r) => setTimeout(r, 3000));
+        }
+        await new Promise((r) => setTimeout(r, 500));
       }
-    });
-    logger.info("Bot launched with long polling (development)");
+    };
+    poll();
     console.log("✅ Bot started with long polling (development mode)");
-  }
 
-  process.once("SIGINT", () => bot.stop("SIGINT"));
-  process.once("SIGTERM", () => bot.stop("SIGTERM"));
+    process.once("SIGINT", () => { running = false; });
+    process.once("SIGTERM", () => { running = false; });
+  }
 
   return bot;
 }
