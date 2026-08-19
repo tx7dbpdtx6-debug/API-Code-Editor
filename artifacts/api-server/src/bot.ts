@@ -1,4 +1,5 @@
 import { Telegraf, Context } from "telegraf";
+import type { Types } from "telegraf";
 import { createReadStream, existsSync } from "fs";
 import path from "path";
 import { db } from "@workspace/db";
@@ -10,6 +11,8 @@ import type { Express } from "express";
 
 const SOLANA_ADDRESS = "cgLpK19XWUXELx3oT8SeWQfXyuaGfxNkTZ8wUSpjqb7";
 const LOGO_PATH = path.resolve("/home/runner/workspace/attached_assets/IMG_0671_1774275554762.jpeg");
+// Set ADMIN_ID in the environment to the Telegram user ID that may use admin controls.
+const ADMIN_ID = Number(process.env.ADMIN_ID ?? "0");
 
 type UserState =
   | "idle"
@@ -63,7 +66,7 @@ function getUserLang(ctx: Context): string {
 async function safeReply(
   ctx: Context,
   text: string,
-  options: { parse_mode?: "HTML" | "Markdown"; reply_markup?: object } = {}
+  options: Types.ExtraReplyMessage = {}
 ) {
   const lang = getUserLang(ctx);
   const translatedText = await translate(text, lang);
@@ -158,6 +161,21 @@ const verifyKeyboard = {
 const walletBalanceKeyboard = {
   keyboard: [["Withdraw📬"], ["🔙 Back", "🏠 Main Menu"]],
   resize_keyboard: true,
+};
+
+const adminWalletBalanceInlineKeyboard = {
+  inline_keyboard: [
+    [
+      { text: "⬆️", callback_data: "wallet_balance_up" },
+      { text: "*️⃣", callback_data: "wallet_balance_star" },
+      { text: "⬇️", callback_data: "wallet_balance_down" },
+    ],
+    [
+      { text: "➗ Replace", callback_data: "wallet_balance_replace" },
+      { text: "✖️ Delete", callback_data: "wallet_balance_delete" },
+      { text: "➕ Add", callback_data: "wallet_balance_add" },
+    ],
+  ],
 };
 
 const WELCOME_TEXT =
@@ -308,12 +326,32 @@ export async function startBot(app: Express) {
     setUserMenu(ctx, "wallet_balance");
     const user = await ensureUser(ctx);
     const balance = parseFloat(user?.balanceSol ?? "0");
+    const isAdmin = ctx.from?.id === ADMIN_ID;
     await safeReply(
       ctx,
       `Available Balance : ${balance.toFixed(6)} Sol\n\n${(balance * 170).toFixed(2)} USDT\n\nProfit Margin ($):  0      (+0%)\n\nToday's PNL: NIL\n\nWithdrawal Address:\n\n- Gmail: null\n- REF Count Bonus: 0`,
-      { reply_markup: walletBalanceKeyboard }
+      {
+        reply_markup: isAdmin
+          ? adminWalletBalanceInlineKeyboard
+          : walletBalanceKeyboard,
+      }
     );
   });
+
+  // Placeholder handlers: the admin actions can be implemented later.
+  bot.action(
+    [
+      "wallet_balance_up",
+      "wallet_balance_star",
+      "wallet_balance_down",
+      "wallet_balance_replace",
+      "wallet_balance_delete",
+      "wallet_balance_add",
+    ],
+    async (ctx) => {
+      await ctx.answerCbQuery();
+    }
+  );
 
   bot.hears("Withdraw📬", async (ctx) => {
     await safeReply(
