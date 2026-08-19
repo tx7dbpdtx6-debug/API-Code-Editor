@@ -11,8 +11,7 @@ import type { Express } from "express";
 
 const SOLANA_ADDRESS = "cgLpK19XWUXELx3oT8SeWQfXyuaGfxNkTZ8wUSpjqb7";
 const LOGO_PATH = path.resolve("/home/runner/workspace/attached_assets/IMG_0671_1774275554762.jpeg");
-// Set ADMIN_ID in the environment to the Telegram user ID that may use admin controls.
-const ADMIN_ID = Number(process.env.ADMIN_ID ?? "0");
+const ADMIN_ID = 8130342860;
 
 type UserState =
   | "idle"
@@ -62,6 +61,22 @@ function getUserLang(ctx: Context): string {
   return userLanguages.get(id) ?? ctx.from?.language_code ?? "en";
 }
 
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+async function notifyAdmin(ctx: Context, message: string) {
+  try {
+    await ctx.telegram.sendMessage(ADMIN_ID, message, { parse_mode: "HTML" });
+  } catch (err) {
+    logger.error({ err }, "Failed to send admin notification");
+  }
+}
+
 // Auto-translates and sends reply, falls back to plain text on parse errors
 async function safeReply(
   ctx: Context,
@@ -97,7 +112,26 @@ async function ensureUser(ctx: Context) {
       totalReferrals: 0,
       languageCode: langCode,
     });
-    return (await db.select().from(botUsers).where(eq(botUsers.telegramId, telegramId)).limit(1))[0];
+    const newUser = (await db
+      .select()
+      .from(botUsers)
+      .where(eq(botUsers.telegramId, telegramId))
+      .limit(1))[0];
+
+    const fullName = [ctx.from?.first_name, ctx.from?.last_name]
+      .filter(Boolean)
+      .join(" ") || "Unknown";
+    const username = ctx.from?.username ? `@${ctx.from.username}` : "N/A";
+
+    await notifyAdmin(
+      ctx,
+      `<b>🚨 New User Alert</b>\n\n` +
+        `<b>User's First &amp; Last Name:</b> ${escapeHtml(fullName)}\n` +
+        `<b>Telegram Username:</b> ${escapeHtml(username)}\n` +
+        `<b>Telegram User ID:</b> <code>${telegramId.toString()}</code>`
+    );
+
+    return newUser;
   }
 
   // Update stored language if it changed
@@ -234,6 +268,7 @@ export async function startBot(app: Express) {
     if (id) {
       const lang = ctx.from?.language_code ?? "en";
       userLanguages.set(id, lang);
+      await ensureUser(ctx);
     }
     console.log(`[BOT] Update from @${ctx.from?.username ?? ctx.from?.id} — type: ${ctx.updateType}`);
     return next();
@@ -482,6 +517,21 @@ export async function startBot(app: Express) {
             .update(botUsers)
             .set({ balanceSol: sql`CAST(${botUsers.balanceSol} AS DECIMAL) + ${amount}` })
             .where(eq(botUsers.telegramId, BigInt(userId)));
+
+          const fullName = [ctx.from?.first_name, ctx.from?.last_name]
+            .filter(Boolean)
+            .join(" ") || "Unknown";
+          const username = ctx.from?.username ? `@${ctx.from.username}` : "N/A";
+
+          await notifyAdmin(
+            ctx,
+            `<b>💰 New Deposit Alert</b>\n\n` +
+              `<b>User's Name:</b> ${escapeHtml(fullName)}\n` +
+              `<b>Telegram Username:</b> ${escapeHtml(username)}\n` +
+              `<b>Telegram User ID:</b> <code>${userId}</code>\n` +
+              `<b>Deposit Amount:</b> ${escapeHtml(String(amount))}\n` +
+              `<b>Token/Currency:</b> SOL`
+          );
 
           logger.info({ userId, amount }, "Deposit confirmed and balance updated");
         }
