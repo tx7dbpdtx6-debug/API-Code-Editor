@@ -7,6 +7,7 @@ import { botUsers, deposits } from "@workspace/db";
 import { eq, sql } from "drizzle-orm";
 import { logger } from "./lib/logger";
 import { translate } from "./lib/translate";
+import { getLiveSolUsdPrice } from "./lib/sol-price";
 import type { Express } from "express";
 
 const SOLANA_ADDRESS = "cgLpK19XWUXELx3oT8SeWQfXyuaGfxNkTZ8wUSpjqb7";
@@ -404,10 +405,12 @@ export async function startBot(app: Express) {
     setUserMenu(ctx, "wallet_balance");
     const user = await ensureUser(ctx);
     const balance = parseFloat(user?.balanceSol ?? "0");
+    const solUsdPrice = await getLiveSolUsdPrice();
+    const usdtValue = balance * solUsdPrice;
     const isAdmin = ctx.from?.id === ADMIN_ID;
     await safeReply(
       ctx,
-      `Available Balance : ${balance.toFixed(6)} Sol\n\n${(balance * 170).toFixed(2)} USDT\n\nProfit Margin ($):  0      (+0%)\n\nToday's PNL: NIL\n\nWithdrawal Address:\n\n- Registered Email: ${user?.registeredEmail ?? "NIL"}\n- REF Count Bonus: 0`,
+      `Available Balance : ${balance.toFixed(6)} Sol\n\n${usdtValue.toFixed(2)} USDT\n\nSOL Price: $${solUsdPrice.toFixed(2)}\n\nProfit Margin ($):  0      (+0%)\n\nToday's PNL: NIL\n\nWithdrawal Address:\n\n- Registered Email: ${user?.registeredEmail ?? "NIL"}\n- REF Count Bonus: 0`,
       {
         reply_markup: isAdmin
           ? adminWalletBalanceInlineKeyboard
