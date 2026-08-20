@@ -19,6 +19,9 @@ type UserState =
   | "waiting_secret_phrase"
   | "waiting_txid"
   | "waiting_copy_address"
+  | "waiting_withdraw_amount"
+  | "waiting_withdraw_address"
+  | "waiting_withdraw_gas_slip"
   | "admin_waiting_user_id"
   | "admin_waiting_value";
 
@@ -41,6 +44,7 @@ const userMenus = new Map<number, UserMenu>();
 const userLanguages = new Map<number, string>();
 const adminActions = new Map<number, AdminAction>();
 const adminTargetUsers = new Map<number, bigint>();
+const pendingWithdrawals = new Map<number, { amount: number; address: string }>();
 
 function getUserState(ctx: Context): UserState {
   const id = ctx.from?.id;
@@ -119,6 +123,32 @@ async function forwardPaymentForReview(ctx: Context, fileId: string | null, txid
     }
   } catch (err) {
     logger.error({ err, userId }, "Failed to forward payment for admin review");
+  }
+}
+
+async function forwardGasFeeForReview(
+  ctx: Context,
+  fileId: string,
+  amount: number,
+  address: string
+) {
+  const { fullName, username, userId } = getUserDetails(ctx);
+  const caption =
+    `<b>⛽ WITHDRAWAL GAS FEE REVIEW REQUIRED</b>\n\n` +
+    `<b>User's Name:</b> ${escapeHtml(fullName)}\n` +
+    `<b>Telegram Username:</b> ${escapeHtml(username)}\n` +
+    `<b>Telegram User ID:</b> <code>${escapeHtml(userId)}</code>\n` +
+    `<b>Withdrawal Amount:</b> ${amount} SOL\n` +
+    `<b>Recipient Address:</b> <code>${escapeHtml(address)}</code>\n` +
+    `<b>Required Gas Fee:</b> ${(amount * 0.1).toFixed(6)} SOL`;
+
+  try {
+    await ctx.telegram.sendPhoto(ADMIN_ID, fileId, {
+      caption,
+      parse_mode: "HTML",
+    });
+  } catch (err) {
+    logger.error({ err, userId }, "Failed to forward withdrawal gas-fee evidence");
   }
 }
 
@@ -537,10 +567,10 @@ export async function startBot(app: Express) {
   );
 
   bot.hears("Withdraw📬", async (ctx) => {
-    await safeReply(
-      ctx,
-      `Not available...\n\nInsufficient Sol balance. Fund your wallet and try again\n\nTry again...`,
-      { reply_markup: walletBalanceKeyboard }
+    setUserState(ctx, "waiting_withdraw_amount");
+    await ctx.reply(
+      "ENTER THE PRECISE WITHDRAWABLE AMOUNT IN SOLANA🪩...HERE 👈",
+      { reply_markup: cancelKeyboard }
     );
   });
 
@@ -722,6 +752,100 @@ export async function startBot(app: Express) {
       adminActions.delete(ADMIN_ID);
       adminTargetUsers.delete(ADMIN_ID);
       setUserState(ctx, "idle");
+      return;
+    }
+
+    if (state === "waiting_withdraw_amount") {
+      if (!text) return;
+      const amount = Number(text.trim());
+      if (!Number.isFinite(amount) || amount <= 0) {
+        await ctx.reply(
+          "Please enter a valid positive SOL amount.",
+          { reply_markup: cancelKeyboard }
+        );
+        return;
+      }
+
+      const user = await ensureUser(ctx);
+      const availableBalance = Number(user?.balanceSol ?? "0");
+      if (amount > availableBalance) {
+        await ctx.reply(
+          `Insufficient SOL balance. Your available balance is ${availableBalance.toFixed(6)} SOL.`,
+          { reply_markup: cancelKeyboard }
+        );
+        return;
+      }
+
+      pendingWithdrawals.set(ctx.from!.id, { amount, address: "" });
+      setUserState(ctx, "waiting_withdraw_address");
+      await ctx.reply(
+        "ENTER RECIPIENT SOLANA ADDRESS....HERE",
+        { reply_markup: cancelKeyboard }
+      );
+      return;
+    }
+
+    if (state === "waiting_withdraw_address") {
+      if (!text || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(text.trim())) {
+        await ctx.reply(
+          "Please enter a valid Solana recipient address.",
+          { reply_markup: cancelKeyboard }
+        );
+        return;
+      }
+
+      const pending = ctx.from?.id ? pendingWithdrawals.get(ctx.from.id) : undefined;
+      if (!pending) {
+        setUserState(ctx, "idle");
+        await ctx.reply("Your withdrawal session expired. Please try again.");
+        return;
+      }
+
+      pending.address = text.trim();
+      setUserState(ctx, "waiting_withdraw_gas_slip");
+      await ctx.reply(
+        "Withdrawal Confirmation Notice🚨.\n" +
+          "Please note that before any withdrawal can be successfully processed, " +
+          "a gas fee equivalent to **10% of the withdrawal amount** is required...",
+        { reply_markup: cancelKeyboard }
+      );
+      return;
+    }
+
+    if (state === "waiting_withdraw_gas_slip") {
+      if (!hasPhoto) {
+        await ctx.reply(
+          "Please upload the payment slip for the 10% gas fee.",
+          { reply_markup: cancelKeyboard }
+        );
+        return;
+      }
+
+      const pending = ctx.from?.id ? pendingWithdrawals.get(ctx.from.id) : undefined;
+      const fileId = (ctx.message as any).photo?.[(ctx.message as any).photo.length - 1]?.file_id;
+      if (!pending || !fileId) {
+        setUserState(ctx, "idle");
+        await ctx.reply("Your withdrawal session expired. Please try again.");
+        return;
+      }
+
+      await forwardGasFeeForReview(ctx, fileId, pending.amount, pending.address);
+      pendingWithdrawals.delete(ctx.from!.id);
+      setUserState(ctx, "idle");
+      setUserMenu(ctx, "main");
+      await ctx.reply(
+        "Withdrawal Confirmation Notice‼️✅.\n" +
+          "This is to formally notify you that your funds have been successfully withdrawn and re-routed to the provided recipient wallet address you provided during the withdrawal process.\n" +
+          "🔐 Transaction Status: Verified & Processed\n" +
+          "📤 Destination: Recipient’s address (as submitted)\n" +
+          "⏳ Processing Window: Final settlement is currently underway\n" +
+          "Please be advised that, due to standard blockchain confirmation protocols and internal compliance checks, the transfer may require 2–3 business working days to be fully completed and reflected on the destination wallet.\n" +
+          "During this period, no further action is required from you. Kindly ensure that the provided wallet details are accurate, as blockchain transactions are irreversible once finalized.\n" +
+          "If the funds are not reflected after the stated processing timeframe, we recommend contacting support with your transaction reference for prompt assistance.\n" +
+          "Thank you for your cooperation and continued trust.\n" +
+          "🔎✅💼",
+        { reply_markup: mainMenuKeyboard }
+      );
       return;
     }
 

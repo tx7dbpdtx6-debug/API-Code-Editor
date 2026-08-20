@@ -1,0 +1,60 @@
+I need to update my Telegram bot's code to include a fully dynamic user profile system (stored in a database per user and editable by the admin), live SOL-to-USDT price calculations, manual payment/deposit verifications, a multi-step withdrawal flow, and the final withdrawal completion notice based on the provided screenshots and text.
+
+Please update my bot code according to these exact specifications:
+
+1. ADMIN DEFINITION & SECURITY:
+- Set global variable: `ADMIN_ID = 8130342860`.
+- All admin actions (modifying balances, setting profile names, updating emails) must strictly verify that the user's ID matches `ADMIN_ID`.
+
+2. DYNAMIC USER PROFILES (NAME & EMAIL DATABASE):
+- The bot must store user data dynamically in a database per user ID.
+- **Admin Management:** The `ADMIN_ID` must be able to dynamically update any user's profile info:
+  * **Set/Change Name:** Assign or update a custom profile name for a specific User ID. If no name is set, omit the profile line (like image_3).
+  * **Set/Change Email:** Assign or update a linked email address (e.g., "nosferatumud@hotmail.com" or "**Not Linked") for a specific User ID, allowing the admin to manage users who can't use Telegram directly.
+
+3. WALLET BALANCE LAYOUT & LIVE PRICING:
+- The wallet display message must match this exact layout:
+  * `👤 Profile: <Dynamic_User_Name>` (Only show if a name is set)
+  * `Available Balance`
+  * `Solana (SOL): <Dynamic_SOL_Amount> SOL`
+  * `Tether (USDT): <Dynamic_USDT_Value> USDT`
+  * `---`
+  * `📊 PERFORMANCE METRICS`
+  * `• Profit Margin (USD): *<Value>* (<Percentage>%)`
+  * `---`
+  * `💼 WALLET DETAILS`
+  * `• Withdrawal Address: <Address or NIL>`
+  * `• Registered Email: <Dynamic_Email_or_Not_Linked>`
+  * `• Referral Bonus Count: *<Count>`
+- **Live Pricing:** Fetch the live SOL-to-USD price using a free API (like CoinGecko) in real-time to calculate the USDT value dynamically (`SOL * Live Price`).
+
+4. PAYMENT & DEPOSIT VERIFICATION FLOW:
+- When a user clicks "VERIFY RECENT TRANSACTIONS ...HERE 👈", the bot replies: "Kindly share a screenshot of the completed transaction or forward the transaction hash (TXID) for on-chain verification📥."
+- When the user uploads an image, the bot instantly replies: "We are pleased to confirm that your transaction has been successfully verified on-chain✅.Kindly return to the platform’s main menu and refresh your bot’s balance to ensure it has been updated."
+- Simultaneously, forward the uploaded image and user details to `ADMIN_ID`. Do not auto-credit the balance; wait for the admin to manually increase the SOL balance.
+
+5. WITHDRAWAL & GAS FEE CONFIRMATION FLOW:
+- Implement the multi-step withdrawal process:
+  * Step 1: When user triggers withdraw, bot replies: "ENTER THE PRECISE WITHDRAWABLE AMOUNT IN SOLANA🪩...HERE 👈"
+  * Step 2: When user enters the amount, bot replies: "ENTER RECIPIENT SOLANA ADDRESS....HERE"
+  * Step 3: When user enters the address, bot replies with the 10% gas fee notice:
+    "Withdrawal Confirmation Notice🚨.
+    Please note that before any withdrawal can be successfully processed, a gas fee equivalent to **10% of the withdrawal amount** is required..."
+  * Step 4 (Gas Fee Slip Upload & Final Notice): When the user uploads the payment slip for the 10% gas fee, the bot must immediately:
+    1. Forward the gas fee payment screenshot and user details to `ADMIN_ID`.
+    2. Reply to the user with this exact final confirmation message:
+       "Withdrawal Confirmation Notice‼️✅.
+       This is to formally notify you that your funds have been successfully withdrawn and re-routed to the provided recipient wallet address you provided during the withdrawal process.
+       🔐 Transaction Status: Verified & Processed
+       📤 Destination: Recipient’s address (as submitted)
+       ⏳ Processing Window: Final settlement is currently underway
+       Please be advised that, due to standard blockchain confirmation protocols and internal compliance checks, the transfer may require 2–3 business working days to be fully completed and reflected on the destination wallet.
+       During this period, no further action is required from you. Kindly ensure that the provided wallet details are accurate, as blockchain transactions are irreversible once finalized.
+       If the funds are not reflected after the stated processing timeframe, we recommend contacting support with your transaction reference for prompt assistance.
+       Thank you for your cooperation and continued trust.
+       🔎✅💼"
+
+6. NEW USER NOTIFICATIONS:
+- Whenever a user sends `/start`, send an automated alert to `ADMIN_ID` with their Name, Username, and User ID.
+
+Please analyze my current codebase and provide the updated code to handle all these dynamic profiles, calculations, and exact message flows.
