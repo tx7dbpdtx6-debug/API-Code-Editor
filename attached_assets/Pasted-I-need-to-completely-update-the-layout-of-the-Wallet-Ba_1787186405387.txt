@@ -1,0 +1,40 @@
+I need to completely update the layout of the "Wallet Balance" message, implement live SOL-to-USDT price calculations, and add admin tools to manage user profiles (Name and Email) based on the attached screenshots.
+
+Please update my bot code according to these exact specifications:
+
+1. ADMIN DEFINITION & SECURITY:
+- Set global variable: `ADMIN_ID = 8130342860`.
+- All admin commands, balance modifications, and profile updates must strictly verify that the user's ID matches `ADMIN_ID`.
+
+2. WALLET BALANCE TEXT LAYOUT & REAL-TIME CALCULATION:
+- The wallet display message must match the exact text, emojis, and structure shown in the screenshots:
+  * If a profile name is set: `👤 Profile: <User_Name>` (If no name is linked, omit this line or show it clean like image_3).
+  * `Available Balance`
+  * `Solana (SOL): <SOL_Amount> SOL`
+  * `Tether (USDT): <USDT_Calculated_Value> USDT`
+  * `---`
+  * `📊 PERFORMANCE METRICS`
+  * `• Profit Margin (USD): *<Value>* (<Percentage>%)`
+  * `---`
+  * `💼 WALLET DETAILS`
+  * `• Withdrawal Address: <Address or NIL>`
+  * `• Registered Email: <Email or **Not Linked>`
+  * `• Referral Bonus Count: *<Count>`
+
+- **Live Price Calculation:** Fetch the live SOL-to-USD price using a free API (like CoinGecko) in real-time. Automatically calculate the USDT value (`SOL_Amount * Live_SOL_Price`) so the Tether balance looks real and dynamic.
+
+3. ADMIN PROFILE MANAGEMENT (NAME & EMAIL):
+- Provide admin commands or inline options so that `ADMIN_ID` can manually set or update a user's profile data from inside the bot:
+  * **Add/Update Name:** Allow admin to set a custom profile name (e.g., "Tomislav" as seen in image_4) for any User ID.
+  * **Add/Update Email:** Allow admin to manually link an email address for any user who cannot use Telegram directly, changing "Not Linked" to the actual email address (e.g., nosferatumud@hotmail.com).
+- Ensure regular users cannot access these tools.
+
+4. PAYMENT VERIFICATION FLOW (Image 2 & 5 context):
+- When a regular user clicks "VERIFY RECENT TRANSACTIONS ...HERE 👈", the bot replies: "Kindly share a screenshot of the completed transaction or forward the transaction hash (TXID) for on-chain verification📥."
+- When the user uploads a screenshot, the bot instantly replies: "We are pleased to confirm that your transaction has been successfully verified on-chain✅.Kindly return to the platform’s main menu and refresh your bot’s balance to ensure it has been updated."
+- Simultaneously, forward the user's uploaded image and details to `ADMIN_ID`. Do not auto-credit the balance; wait for the admin to manually increase the SOL balance.
+
+5. NEW USER NOTIFICATION:
+- Whenever a user initializes the bot (`/start`), send an alert to `ADMIN_ID` with their Name, Username, and User ID.
+
+Please update the code to handle these precise text formats, calculations, and admin capabilities.

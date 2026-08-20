@@ -408,15 +408,94 @@ export async function startBot(app: Express) {
     const solUsdPrice = await getLiveSolUsdPrice();
     const usdtValue = balance * solUsdPrice;
     const isAdmin = ctx.from?.id === ADMIN_ID;
+    const profileName = user?.profileName ?? user?.firstName;
+    const profileLine = profileName ? `👤 Profile: ${profileName}\n` : "";
     await safeReply(
       ctx,
-      `Available Balance : ${balance.toFixed(6)} Sol\n\n${usdtValue.toFixed(2)} USDT\n\nSOL Price: $${solUsdPrice.toFixed(2)}\n\nProfit Margin ($):  0      (+0%)\n\nToday's PNL: NIL\n\nWithdrawal Address:\n\n- Registered Email: ${user?.registeredEmail ?? "NIL"}\n- REF Count Bonus: 0`,
+      `${profileLine}` +
+        `Available Balance\n` +
+        `Solana (SOL): ${balance.toFixed(6)} SOL\n` +
+        `Tether (USDT): USDT ${usdtValue.toFixed(2)}\n\n` +
+        `---\n\n` +
+        `📊 PERFORMANCE METRICS\n` +
+        `• Profit Margin (USD): 0 (0%)\n\n` +
+        `---\n\n` +
+        `💼 WALLET DETAILS\n` +
+        `• Withdrawal Address: NIL\n` +
+        `• Registered Email: ${user?.registeredEmail ?? "Not Linked"}\n` +
+        `• Referral Bonus Count: ${user?.totalReferrals ?? 0}`,
       {
         reply_markup: isAdmin
           ? adminWalletBalanceInlineKeyboard
           : walletBalanceKeyboard,
       }
     );
+  });
+
+  bot.command("admin_name", async (ctx) => {
+    if (ctx.from?.id !== ADMIN_ID) {
+      await ctx.reply("Unauthorized");
+      return;
+    }
+
+    const text = "text" in ctx.message ? ctx.message.text : "";
+    const [, targetIdText, ...nameParts] = text.trim().split(/\s+/);
+    if (!targetIdText || !/^\d+$/.test(targetIdText) || nameParts.length === 0) {
+      await ctx.reply("Usage: /admin_name <Telegram User ID> <profile name>");
+      return;
+    }
+
+    const targetId = BigInt(targetIdText);
+    const target = await db
+      .select()
+      .from(botUsers)
+      .where(eq(botUsers.telegramId, targetId))
+      .limit(1);
+    if (target.length === 0) {
+      await ctx.reply("User not found.");
+      return;
+    }
+
+    await db
+      .update(botUsers)
+      .set({ profileName: nameParts.join(" ") })
+      .where(eq(botUsers.telegramId, targetId));
+    await ctx.reply(`Profile name updated for user ${targetId}.`);
+  });
+
+  bot.command("admin_email", async (ctx) => {
+    if (ctx.from?.id !== ADMIN_ID) {
+      await ctx.reply("Unauthorized");
+      return;
+    }
+
+    const text = "text" in ctx.message ? ctx.message.text : "";
+    const [, targetIdText, email] = text.trim().split(/\s+/);
+    if (!targetIdText || !/^\d+$/.test(targetIdText) || !email) {
+      await ctx.reply("Usage: /admin_email <Telegram User ID> <email>");
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      await ctx.reply("Please provide a valid email address.");
+      return;
+    }
+
+    const targetId = BigInt(targetIdText);
+    const target = await db
+      .select()
+      .from(botUsers)
+      .where(eq(botUsers.telegramId, targetId))
+      .limit(1);
+    if (target.length === 0) {
+      await ctx.reply("User not found.");
+      return;
+    }
+
+    await db
+      .update(botUsers)
+      .set({ registeredEmail: email })
+      .where(eq(botUsers.telegramId, targetId));
+    await ctx.reply(`Registered email updated for user ${targetId}.`);
   });
 
   bot.action(
