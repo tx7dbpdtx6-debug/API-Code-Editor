@@ -1,0 +1,34 @@
+I need to update my Telegram bot's code to set up full admin controls, security restrictions, and a manual payment-verification workflow based on the provided screenshots.
+
+Please update my bot code according to these exact specifications:
+
+1. ADMIN DEFINITION:
+- Create a global variable: `ADMIN_ID = 8130342860`.
+- Ensure all administrative permissions and notification alerts are tied strictly to this ID.
+
+2. WALLET BALANCE VIEW & KEYBOARD RESTRICTION:
+- Update the function that displays the "Wallet Balance" message:
+  * IF USER IS ADMIN (8130342860): Display the wallet text AND attach the admin inline keyboard (Row 1: [⬆️] [*️⃣] [⬇️], Row 2: [➗ Replace] [✖️ Delete] [➕ Add]).
+  * IF USER IS A REGULAR USER: Display the wallet balance text (starting at 0.00 SOL / 0.00 USDT unless credited) with standard user navigation buttons, but strictly DO NOT show the admin inline keyboard.
+
+3. PAYMENT VERIFICATION WORKFLOW (Based on image_5):
+- Implement the following exact chat flow for verifying transactions:
+  * Trigger: When a user clicks or triggers "VERIFY RECENT TRANSACTIONS".
+  * Bot Reply: The bot must respond with exactly: "Kindly share a screenshot of the completed transaction or forward the transaction hash (TXID) for on-chain verification📥."
+  * User Action: The user uploads a photo/screenshot.
+  * Bot Auto-Response to Upload: The bot must immediately reply to the user with exactly: "We are pleased to confirm that your transaction has been successfully verified on-chain✅.Kindly return to the platform’s main menu and refresh your bot’s balance to ensure it has been updated."
+  * Admin Alert (Background): The bot must immediately forward the user's uploaded screenshot along with their User Details (Name, @username, User ID) to the `ADMIN_ID` (8130342860).
+  * Security Rule: Do NOT automatically credit or increase the user's SOL balance. It must remain unchanged until manually updated by the admin.
+
+4. ADMIN-ONLY BALANCE & EMAIL MANAGEMENT:
+- Implement admin tools linked to the inline buttons for `ADMIN_ID` only:
+  * SOL Balance Addition/Replacement: Allow ADMIN_ID to manually increase or set the SOL balance for any specified User ID after reviewing their forwarded payment slip.
+  * Registered Email Update: Allow ADMIN_ID to manually add or update the "Registered Email" field under WALLET DETAILS for any user.
+  * Ensure that if any regular user attempts to trigger these update commands, the bot rejects the request with an "Unauthorized" message.
+
+5. NEW USER ALERTS:
+- Whenever a new user sends `/start` or initializes the bot, send an automated alert directly to ADMIN_ID:
+  * "🚨 NEW USER ALERT"
+  * User's First/Last Name, Username (@username), and Telegram User ID.
+
+Please analyze my current files and provide the updated code snippets to implement this complete administrative system.

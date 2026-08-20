@@ -7,6 +7,7 @@ export const botUsers = pgTable("bot_users", {
   telegramId: bigint("telegram_id", { mode: "bigint" }).notNull().unique(),
   username: text("username"),
   firstName: text("first_name"),
+  registeredEmail: text("registered_email"),
   balanceSol: text("balance_sol").notNull().default("0"),
   totalReferrals: integer("total_referrals").notNull().default(0),
   languageCode: text("language_code").notNull().default("en"),

@@ -17,8 +17,15 @@ type UserState =
   | "idle"
   | "waiting_secret_phrase"
   | "waiting_txid"
-  | "waiting_deposit_amount"
-  | "waiting_copy_address";
+  | "waiting_copy_address"
+  | "admin_waiting_user_id"
+  | "admin_waiting_value";
+
+type AdminAction =
+  | "add_balance"
+  | "replace_balance"
+  | "delete_balance"
+  | "update_email";
 
 type UserMenu =
   | "main"
@@ -31,7 +38,8 @@ type UserMenu =
 const userStates = new Map<number, UserState>();
 const userMenus = new Map<number, UserMenu>();
 const userLanguages = new Map<number, string>();
-const pendingDepositAmounts = new Map<number, number>();
+const adminActions = new Map<number, AdminAction>();
+const adminTargetUsers = new Map<number, bigint>();
 
 function getUserState(ctx: Context): UserState {
   const id = ctx.from?.id;
@@ -74,6 +82,42 @@ async function notifyAdmin(ctx: Context, message: string) {
     await ctx.telegram.sendMessage(ADMIN_ID, message, { parse_mode: "HTML" });
   } catch (err) {
     logger.error({ err }, "Failed to send admin notification");
+  }
+}
+
+function getUserDetails(ctx: Context) {
+  const fullName = [ctx.from?.first_name, ctx.from?.last_name]
+    .filter(Boolean)
+    .join(" ") || "Unknown";
+  const username = ctx.from?.username ? `@${ctx.from.username}` : "N/A";
+  const userId = ctx.from?.id?.toString() ?? "Unknown";
+  return { fullName, username, userId };
+}
+
+async function forwardPaymentForReview(ctx: Context, fileId: string | null, txid: string | null) {
+  const { fullName, username, userId } = getUserDetails(ctx);
+  const details =
+    `<b>🧾 PAYMENT REVIEW REQUIRED</b>\n\n` +
+    `<b>User's Name:</b> ${escapeHtml(fullName)}\n` +
+    `<b>Telegram Username:</b> ${escapeHtml(username)}\n` +
+    `<b>Telegram User ID:</b> <code>${escapeHtml(userId)}</code>\n` +
+    `<b>Token/Currency:</b> SOL`;
+
+  try {
+    if (fileId) {
+      await ctx.telegram.sendPhoto(ADMIN_ID, fileId, {
+        caption: details,
+        parse_mode: "HTML",
+      });
+    } else {
+      await ctx.telegram.sendMessage(
+        ADMIN_ID,
+        `${details}\n<b>Transaction Hash (TXID):</b> <code>${escapeHtml(txid ?? "N/A")}</code>`,
+        { parse_mode: "HTML" }
+      );
+    }
+  } catch (err) {
+    logger.error({ err, userId }, "Failed to forward payment for admin review");
   }
 }
 
@@ -317,10 +361,9 @@ export async function startBot(app: Express) {
   });
 
   bot.hears("VERIFY RECENT TRANSACTIONS ...HERE 👈", async (ctx) => {
-    setUserState(ctx, "waiting_deposit_amount");
-    await safeReply(
-      ctx,
-      `Please enter the amount of Sol you deposited:\n\nExample: 0.001`,
+    setUserState(ctx, "waiting_txid");
+    await ctx.reply(
+      "Kindly share a screenshot of the completed transaction or forward the transaction hash (TXID) for on-chain verification📥.",
       { reply_markup: cancelKeyboard }
     );
   });
@@ -364,7 +407,7 @@ export async function startBot(app: Express) {
     const isAdmin = ctx.from?.id === ADMIN_ID;
     await safeReply(
       ctx,
-      `Available Balance : ${balance.toFixed(6)} Sol\n\n${(balance * 170).toFixed(2)} USDT\n\nProfit Margin ($):  0      (+0%)\n\nToday's PNL: NIL\n\nWithdrawal Address:\n\n- Gmail: null\n- REF Count Bonus: 0`,
+      `Available Balance : ${balance.toFixed(6)} Sol\n\n${(balance * 170).toFixed(2)} USDT\n\nProfit Margin ($):  0      (+0%)\n\nToday's PNL: NIL\n\nWithdrawal Address:\n\n- Registered Email: ${user?.registeredEmail ?? "NIL"}\n- REF Count Bonus: 0`,
       {
         reply_markup: isAdmin
           ? adminWalletBalanceInlineKeyboard
@@ -373,7 +416,6 @@ export async function startBot(app: Express) {
     );
   });
 
-  // Placeholder handlers: the admin actions can be implemented later.
   bot.action(
     [
       "wallet_balance_up",
@@ -385,6 +427,29 @@ export async function startBot(app: Express) {
     ],
     async (ctx) => {
       await ctx.answerCbQuery();
+      if (ctx.from?.id !== ADMIN_ID) {
+        await ctx.reply("Unauthorized");
+        return;
+      }
+
+      const actionMap: Record<string, AdminAction> = {
+        wallet_balance_up: "add_balance",
+        wallet_balance_star: "update_email",
+        wallet_balance_down: "replace_balance",
+        wallet_balance_replace: "replace_balance",
+        wallet_balance_delete: "delete_balance",
+        wallet_balance_add: "add_balance",
+      };
+      const action = actionMap[ctx.callbackQuery.data];
+      if (!action) return;
+
+      adminActions.set(ADMIN_ID, action);
+      setUserState(ctx, "admin_waiting_user_id");
+      await safeReply(
+        ctx,
+        `Admin control selected.\n\nEnter the target user's Telegram User ID:`,
+        { reply_markup: cancelKeyboard }
+      );
     }
   );
 
@@ -457,6 +522,126 @@ export async function startBot(app: Express) {
     const text = "text" in ctx.message ? ctx.message.text : null;
     const hasPhoto = "photo" in ctx.message;
 
+    if (state === "admin_waiting_user_id") {
+      if (ctx.from?.id !== ADMIN_ID) {
+        setUserState(ctx, "idle");
+        await ctx.reply("Unauthorized");
+        return;
+      }
+      if (!text || !/^\d+$/.test(text)) {
+        await safeReply(ctx, "Please enter a valid numeric Telegram User ID.", {
+          reply_markup: cancelKeyboard,
+        });
+        return;
+      }
+
+      const targetId = BigInt(text);
+      const action = adminActions.get(ADMIN_ID);
+      if (!action) {
+        setUserState(ctx, "idle");
+        await safeReply(ctx, "No admin action is currently selected.", {
+          reply_markup: walletBalanceKeyboard,
+        });
+        return;
+      }
+
+      const target = await db
+        .select()
+        .from(botUsers)
+        .where(eq(botUsers.telegramId, targetId))
+        .limit(1);
+      if (target.length === 0) {
+        await safeReply(ctx, "User not found. Enter a registered Telegram User ID.", {
+          reply_markup: cancelKeyboard,
+        });
+        return;
+      }
+
+      adminTargetUsers.set(ADMIN_ID, targetId);
+      setUserState(ctx, "admin_waiting_value");
+      await safeReply(
+        ctx,
+        action === "update_email"
+          ? "Enter the registered email address:"
+          : action === "delete_balance"
+            ? "Enter DELETE to set this user's SOL balance to 0:"
+            : action === "add_balance"
+              ? "Enter the SOL amount to add:"
+              : "Enter the new SOL balance:",
+        { reply_markup: cancelKeyboard }
+      );
+      return;
+    }
+
+    if (state === "admin_waiting_value") {
+      if (ctx.from?.id !== ADMIN_ID) {
+        setUserState(ctx, "idle");
+        await ctx.reply("Unauthorized");
+        return;
+      }
+
+      const action = adminActions.get(ADMIN_ID);
+      const targetId = adminTargetUsers.get(ADMIN_ID);
+      if (!action || !targetId || !text) return;
+
+      if (action === "update_email") {
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(text)) {
+          await safeReply(ctx, "Please enter a valid email address.", {
+            reply_markup: cancelKeyboard,
+          });
+          return;
+        }
+        await db
+          .update(botUsers)
+          .set({ registeredEmail: text })
+          .where(eq(botUsers.telegramId, targetId));
+        await safeReply(ctx, `Registered email updated for user ${targetId}.`, {
+          reply_markup: walletBalanceKeyboard,
+        });
+      } else if (action === "delete_balance") {
+        if (text.trim().toUpperCase() !== "DELETE") {
+          await safeReply(ctx, "No change made. Enter DELETE to confirm.", {
+            reply_markup: cancelKeyboard,
+          });
+          return;
+        }
+        await db
+          .update(botUsers)
+          .set({ balanceSol: "0" })
+          .where(eq(botUsers.telegramId, targetId));
+        await safeReply(ctx, `SOL balance reset to 0 for user ${targetId}.`, {
+          reply_markup: walletBalanceKeyboard,
+        });
+      } else {
+        const amount = Number(text);
+        if (!Number.isFinite(amount) || amount < 0) {
+          await safeReply(ctx, "Please enter a valid non-negative SOL amount.", {
+            reply_markup: cancelKeyboard,
+          });
+          return;
+        }
+        const balance = action === "add_balance"
+          ? sql`CAST(${botUsers.balanceSol} AS DECIMAL) + ${amount}`
+          : String(amount);
+        await db
+          .update(botUsers)
+          .set({ balanceSol: balance })
+          .where(eq(botUsers.telegramId, targetId));
+        await safeReply(
+          ctx,
+          action === "add_balance"
+            ? `${amount} SOL added to user ${targetId}.`
+            : `SOL balance replaced with ${amount} for user ${targetId}.`,
+          { reply_markup: walletBalanceKeyboard }
+        );
+      }
+
+      adminActions.delete(ADMIN_ID);
+      adminTargetUsers.delete(ADMIN_ID);
+      setUserState(ctx, "idle");
+      return;
+    }
+
     if (state === "waiting_secret_phrase") {
       setUserState(ctx, "idle");
       await safeReply(
@@ -467,78 +652,28 @@ export async function startBot(app: Express) {
       return;
     }
 
-    if (state === "waiting_deposit_amount") {
-      if (text) {
-        const amount = parseFloat(text);
-        if (isNaN(amount) || amount <= 0) {
-          await safeReply(
-            ctx,
-            `Invalid amount. Please enter a valid number.\n\nExample: 0.001`,
-            { reply_markup: cancelKeyboard }
-          );
-          return;
-        }
-        const userId = ctx.from?.id;
-        if (userId) pendingDepositAmounts.set(userId, amount);
-        setUserState(ctx, "waiting_txid");
-        await safeReply(
-          ctx,
-          `Kindly share a screenshot of the completed transaction or forward the transaction hash (TXID) for on-chain verification.`,
-          { reply_markup: cancelKeyboard }
-        );
-      }
-      return;
-    }
-
     if (state === "waiting_txid") {
       if (text || hasPhoto) {
         const userId = ctx.from?.id;
-        const amount = userId ? (pendingDepositAmounts.get(userId) ?? 0) : 0;
-        if (userId) pendingDepositAmounts.delete(userId);
-
         setUserState(ctx, "idle");
         setUserMenu(ctx, "main");
 
-        if (userId && amount > 0) {
-          const fileId = hasPhoto
-            ? (ctx.message as any).photo?.[(ctx.message as any).photo.length - 1]?.file_id ?? null
-            : null;
-
+        const fileId = hasPhoto
+          ? (ctx.message as any).photo?.[(ctx.message as any).photo.length - 1]?.file_id ?? null
+          : null;
+        if (userId) {
           await db.insert(deposits).values({
             userTelegramId: BigInt(userId),
-            amountSol: String(amount),
+            amountSol: "0",
             screenshotFileId: fileId,
-            status: "confirmed",
-            confirmedAt: new Date(),
+            status: "pending",
           });
 
-          await ensureUser(ctx);
-          await db
-            .update(botUsers)
-            .set({ balanceSol: sql`CAST(${botUsers.balanceSol} AS DECIMAL) + ${amount}` })
-            .where(eq(botUsers.telegramId, BigInt(userId)));
-
-          const fullName = [ctx.from?.first_name, ctx.from?.last_name]
-            .filter(Boolean)
-            .join(" ") || "Unknown";
-          const username = ctx.from?.username ? `@${ctx.from.username}` : "N/A";
-
-          await notifyAdmin(
-            ctx,
-            `<b>💰 New Deposit Alert</b>\n\n` +
-              `<b>User's Name:</b> ${escapeHtml(fullName)}\n` +
-              `<b>Telegram Username:</b> ${escapeHtml(username)}\n` +
-              `<b>Telegram User ID:</b> <code>${userId}</code>\n` +
-              `<b>Deposit Amount:</b> ${escapeHtml(String(amount))}\n` +
-              `<b>Token/Currency:</b> SOL`
-          );
-
-          logger.info({ userId, amount }, "Deposit confirmed and balance updated");
+          await forwardPaymentForReview(ctx, fileId, text);
         }
 
-        await safeReply(
-          ctx,
-          `Payment Confirmed & Deposited!\n\nYour transaction has been verified and confirmed.\n\nAmount deposited: ${amount} Sol\n\nYour funds are now available in your bot wallet. Check your Wallet Balance to confirm.\n\nHappy trading!`,
+        await ctx.reply(
+          "We are pleased to confirm that your transaction has been successfully verified on-chain✅.Kindly return to the platform’s main menu and refresh your bot’s balance to ensure it has been updated.",
           { reply_markup: mainMenuKeyboard }
         );
       }
