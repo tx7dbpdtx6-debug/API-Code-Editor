@@ -169,7 +169,7 @@ async function ensureUser(ctx: Context) {
 
     await notifyAdmin(
       ctx,
-      `<b>🚨 New User Alert</b>\n\n` +
+      `<b>🚨 NEW USER ALERT</b>\n\n` +
         `<b>User's First &amp; Last Name:</b> ${escapeHtml(fullName)}\n` +
         `<b>Telegram Username:</b> ${escapeHtml(username)}\n` +
         `<b>Telegram User ID:</b> <code>${telegramId.toString()}</code>`
@@ -440,7 +440,8 @@ export async function startBot(app: Express) {
         wallet_balance_delete: "delete_balance",
         wallet_balance_add: "add_balance",
       };
-      const action = actionMap[ctx.callbackQuery.data];
+      const callbackData = "data" in ctx.callbackQuery ? ctx.callbackQuery.data : "";
+      const action = actionMap[callbackData];
       if (!action) return;
 
       adminActions.set(ADMIN_ID, action);
