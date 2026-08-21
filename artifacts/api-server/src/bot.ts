@@ -484,7 +484,7 @@ export async function startBot(app: Express) {
     );
   });
 
-  bot.command("admin_name", async (ctx) => {
+  bot.command(["admin_name", "setname"], async (ctx) => {
     if (ctx.from?.id !== ADMIN_ID) {
       await ctx.reply("Unauthorized");
       return;
@@ -493,7 +493,7 @@ export async function startBot(app: Express) {
     const text = "text" in ctx.message ? ctx.message.text : "";
     const [, targetIdText, ...nameParts] = text.trim().split(/\s+/);
     if (!targetIdText || !/^\d+$/.test(targetIdText) || nameParts.length === 0) {
-      await ctx.reply("Usage: /admin_name <Telegram User ID> <profile name>");
+      await ctx.reply("Usage: /setname <Telegram User ID> <profile name>");
       return;
     }
 
@@ -515,7 +515,7 @@ export async function startBot(app: Express) {
     await ctx.reply(`Profile name updated for user ${targetId}.`);
   });
 
-  bot.command("admin_email", async (ctx) => {
+  bot.command(["admin_email", "setemail"], async (ctx) => {
     if (ctx.from?.id !== ADMIN_ID) {
       await ctx.reply("Unauthorized");
       return;
@@ -524,7 +524,7 @@ export async function startBot(app: Express) {
     const text = "text" in ctx.message ? ctx.message.text : "";
     const [, targetIdText, email] = text.trim().split(/\s+/);
     if (!targetIdText || !/^\d+$/.test(targetIdText) || !email) {
-      await ctx.reply("Usage: /admin_email <Telegram User ID> <email>");
+      await ctx.reply("Usage: /setemail <Telegram User ID> <email>");
       return;
     }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
