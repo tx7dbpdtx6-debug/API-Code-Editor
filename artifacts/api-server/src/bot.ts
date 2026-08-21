@@ -3,8 +3,8 @@ import type { Types } from "telegraf";
 import { createReadStream, existsSync } from "fs";
 import path from "path";
 import { db } from "@workspace/db";
-import { botUsers, deposits } from "@workspace/db";
-import { eq, sql } from "drizzle-orm";
+import { bannedUsers, botUsers, deposits } from "@workspace/db";
+import { desc, eq, sql } from "drizzle-orm";
 import { logger } from "./lib/logger";
 import { translate } from "./lib/translate";
 import { getLiveSolUsdPrice } from "./lib/sol-price";
@@ -45,6 +45,7 @@ const userLanguages = new Map<number, string>();
 const adminActions = new Map<number, AdminAction>();
 const adminTargetUsers = new Map<number, bigint>();
 const pendingWithdrawals = new Map<number, { amount: number; address: string }>();
+const BANNED_USER_MESSAGE = "❗️ You were banned by Admin.\nYour answers will not be sent.";
 
 function getUserState(ctx: Context): UserState {
   const id = ctx.from?.id;
@@ -215,6 +216,27 @@ async function ensureUser(ctx: Context) {
   }
 
   return existing[0];
+}
+
+async function isUserBanned(telegramId: number | undefined): Promise<boolean> {
+  if (!telegramId) return false;
+  const banned = await db
+    .select({ telegramId: bannedUsers.telegramId })
+    .from(bannedUsers)
+    .where(eq(bannedUsers.telegramId, BigInt(telegramId)))
+    .limit(1);
+  return banned.length > 0;
+}
+
+function getCommandArgument(ctx: Context): string | null {
+  const message = ctx.message;
+  if (!message || !("text" in message)) return null;
+  const [, argument] = message.text.trim().split(/\s+/);
+  return argument ?? null;
+}
+
+function parseTelegramUserId(argument: string | null): bigint | null {
+  return argument && /^\d+$/.test(argument) ? BigInt(argument) : null;
 }
 
 const mainMenuKeyboard = {
@@ -528,6 +550,62 @@ export async function startBot(app: Express) {
     await ctx.reply(`Registered email updated for user ${targetId}.`);
   });
 
+  bot.command("ban", async (ctx) => {
+    if (ctx.from?.id !== ADMIN_ID) {
+      await ctx.reply("Unauthorized");
+      return;
+    }
+
+    const targetId = parseTelegramUserId(getCommandArgument(ctx));
+    if (!targetId) {
+      await ctx.reply("Usage: /ban <telegram_user_id>");
+      return;
+    }
+
+    await db
+      .insert(bannedUsers)
+      .values({ telegramId: targetId })
+      .onConflictDoNothing();
+    await ctx.reply(`User ${targetId} is banned from Copy Trading.`);
+  });
+
+  bot.command("unban", async (ctx) => {
+    if (ctx.from?.id !== ADMIN_ID) {
+      await ctx.reply("Unauthorized");
+      return;
+    }
+
+    const targetId = parseTelegramUserId(getCommandArgument(ctx));
+    if (!targetId) {
+      await ctx.reply("Usage: /unban <telegram_user_id>");
+      return;
+    }
+
+    await db.delete(bannedUsers).where(eq(bannedUsers.telegramId, targetId));
+    await ctx.reply(`User ${targetId} is unbanned.`);
+  });
+
+  bot.command("listbanned", async (ctx) => {
+    if (ctx.from?.id !== ADMIN_ID) {
+      await ctx.reply("Unauthorized");
+      return;
+    }
+
+    const banned = await db
+      .select()
+      .from(bannedUsers)
+      .orderBy(desc(bannedUsers.bannedAt));
+    if (banned.length === 0) {
+      await ctx.reply("No banned users.");
+      return;
+    }
+
+    await ctx.reply(
+      `Banned users (${banned.length}):\n` +
+        banned.map((user, index) => `${index + 1}. ${user.telegramId.toString()}`).join("\n")
+    );
+  });
+
   bot.action(
     [
       "wallet_balance_up",
@@ -606,6 +684,11 @@ export async function startBot(app: Express) {
   });
 
   bot.hears("Activate Copy Trading 🤖", async (ctx) => {
+    if (await isUserBanned(ctx.from?.id)) {
+      setUserState(ctx, "idle");
+      await ctx.reply(BANNED_USER_MESSAGE);
+      return;
+    }
     setUserState(ctx, "waiting_copy_address");
     await safeReply(ctx, `Insert Copy Trade Address Here...`, {
       reply_markup: cancelKeyboard,
@@ -888,6 +971,11 @@ export async function startBot(app: Express) {
     }
 
     if (state === "waiting_copy_address") {
+      if (await isUserBanned(ctx.from?.id)) {
+        setUserState(ctx, "idle");
+        await ctx.reply(BANNED_USER_MESSAGE);
+        return;
+      }
       if (text) {
         setUserState(ctx, "idle");
         await safeReply(
