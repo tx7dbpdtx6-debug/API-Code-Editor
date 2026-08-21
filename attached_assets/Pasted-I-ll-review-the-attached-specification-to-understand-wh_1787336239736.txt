@@ -1,0 +1,293 @@
+I’ll review the attached specification to understand what you want added, then I’ll compare it with the current bot structure before making any changes.
+The attachment is an inspection-only request, so I will not modify or restart anything. I’m checking the current schema, bot handlers, and HTTP entrypoints so the report reflects the latest code rather than the older snapshot.
+Inspection report
+
+Storage type:
+PostgreSQL is the primary persistent storage.
+Evidence:
+lib/db/src/index.ts uses drizzle-orm/node-postgres.
+It creates a PostgreSQL connection pool from DATABASE_URL.
+Database tables are defined in lib/db/src/schema/.
+The schema is applied with Drizzle Kit.
+The bot also uses some in-memory storage, but only for temporary conversation state:
+const userStates = new Map<number, UserState>();
+const userMenus = new Map<number, UserMenu>();
+const userLanguages = new Map<number, string>();
+const adminActions = new Map<number, AdminAction>();
+const adminTargetUsers = new Map<number, bigint>();
+const pendingWithdrawals = new Map<number, { amount: number; address: string }>();
+These maps are lost when the process restarts. Persistent user, balance, deposit, profile, profit, and ban data is stored in PostgreSQL. There are no JSON or SQLite stores involved.
+User identity:
+The primary identity is the Telegram numeric user ID from:
+ctx.from?.id
+It is converted to a PostgreSQL bigint and stored as:
+bot_users.telegram_id
+The user table also stores:
+username
+firstName
+languageCode
+username is only display metadata and is not the primary identifier because Telegram usernames can change or be absent.
+The profile lookup works through:
+const telegramId = BigInt(ctx.from.id);
+db.select()
+  .from(botUsers)
+  .where(eq(botUsers.telegramId, telegramId))
+Chat ID is not used to map users to profiles. The current Telegram user ID is used for database lookup, while the current chat context is used when replying.
+Admin identity:
+Admin access is controlled by a code constant in:
+artifacts/api-server/src/bot.ts
+const ADMIN_ID = 8130342860;
+Admin commands and callbacks check:
+if (ctx.from?.id !== ADMIN_ID) {
+  await ctx.reply("Unauthorized");
+  return;
+}
+There is currently one configured admin ID. Admin identity is not stored in the database.
+Relevant features and locations:
+User profiles
+
+File:
+lib/db/src/schema/botUsers.ts
+Fields:
+profileName
+registeredEmail
+firstName
+username
+telegramId
+Profile display happens in the Wallet Balance handler in:
+artifacts/api-server/src/bot.ts
+The profile name is displayed as:
+const profileName = user?.profileName ?? user?.firstName;
+The registered email is displayed as:
+user?.registeredEmail ?? "Not Linked"
+Admin commands:
+/setname <telegram_user_id> <new_name>
+/setemail <telegram_user_id> <email>
+Backwards-compatible aliases also exist:
+/admin_name
+/admin_email
+Both update PostgreSQL permanently.
+SOL balance
+
+Table:
+bot_users
+Field:
+balanceSol
+Wallet Balance display:
+artifacts/api-server/src/bot.ts
+Admin balance changes are handled through the Wallet Balance inline keyboard and temporary admin action state:
+add_balance
+replace_balance
+delete_balance
+The balance update logic runs in the bot.on("message") handler when the admin is in an admin value-entry state.
+USDT balance
+
+There is no persisted USDT balance field.
+USDT is calculated dynamically from the SOL balance:
+const solUsdPrice = await getLiveSolUsdPrice();
+const usdtValue = balance * solUsdPrice;
+Price helper:
+artifacts/api-server/src/lib/sol-price.ts
+The helper uses CoinGecko, caches the price for one minute, and falls back to the last known price if the request fails.
+Profit margin percentage
+
+Table:
+bot_users
+Fields:
+startingBalanceSol
+profitPercentage
+Calculation function:
+calculateProfitMargin() in:
+artifacts/api-server/src/bot.ts
+Automatic calculation:
+((current balance - starting balance) / starting balance) × 100
+If profitPercentage is set, it takes precedence as an admin-forced value.
+Admin command:
+/setprofit <telegram_user_id> <percentage>
+Example:
+/setprofit 123456789 98
+The forced value is stored in PostgreSQL and survives restarts.
+Deposits
+
+Table:
+deposits
+Fields:
+id
+userTelegramId
+amountSol
+screenshotFileId
+status
+confirmedAt
+createdAt
+Deposit evidence is handled in bot.ts through the waiting_txid state.
+Users can submit:
+A transaction ID
+A payment screenshot
+The deposit is saved with:
+status: "pending"
+Evidence is forwarded to the admin using:
+forwardPaymentForReview()
+Deposits are not automatically credited to the balance.
+Withdrawals
+
+There is currently no persistent withdrawals table.
+Temporary withdrawal data is stored in memory:
+const pendingWithdrawals = new Map<
+  number,
+  { amount: number; address: string }
+>();
+Withdrawal stages include:
+waiting_withdraw_amount
+waiting_withdraw_address
+waiting_withdraw_gas_slip
+Gas-fee evidence is forwarded to the admin through:
+forwardGasFeeForReview()
+No automatic blockchain transfer or persistent withdrawal record is currently implemented.
+Copy trading
+
+Copy Trading handlers are in:
+artifacts/api-server/src/bot.ts
+Relevant handlers:
+bot.hears("Copy Trading 📊", ...)
+bot.hears("Activate Copy Trading 🤖", ...)
+bot.hears("Pause ⏸", ...)
+The activation flow uses:
+waiting_copy_address
+The submitted target address is currently handled in memory and the bot returns to the Copy Trading menu. There is no copy-trading configuration table or persistent target-wallet table.
+Tools
+
+Tools handler:
+bot.hears("Tools⚒️", ...)
+It uses:
+waiting_account_details
+The next text submission receives the account-sync confirmation. No account details are currently persisted in the database.
+Banned users
+
+Table:
+banned_users
+Defined in:
+lib/db/src/schema/bannedUsers.ts
+Fields:
+telegramId
+bannedAt
+Admin commands:
+/ban <telegram_user_id>
+/unban <telegram_user_id>
+/listbanned
+Ban storage is permanent because it uses PostgreSQL.
+Ban check helper:
+isUserBanned(telegramId)
+The check is intentionally performed only in the Copy Trading activation flow and pending Copy Trading address flow. Normal messages do not show a ban message.
+Admin commands
+
+Current administrative commands include:
+/setname <telegram_user_id> <new_name>
+/setemail <telegram_user_id> <email>
+/setprofit <telegram_user_id> <percentage>
+/ban <telegram_user_id>
+/unban <telegram_user_id>
+/listbanned
+Existing aliases:
+/admin_name
+/admin_email
+Admin wallet balance editing is also protected by ADMIN_ID checks.
+Existing API/webhook:
+The API server is an Express application:
+artifacts/api-server/src/app.ts
+Current HTTP route:
+GET /api/healthz
+Route file:
+artifacts/api-server/src/routes/health.ts
+The health endpoint only returns a status response. It does not expose users, balances, profiles, deposits, bans, or profit data.
+Telegram webhook behavior exists in bot.ts:
+POST /api/bot/webhook
+In production, Telegram updates are received through this webhook.
+In development, the bot uses Telegram long polling.
+The bot’s startBot(app) function registers the bot and webhook behavior, but there is currently no reusable authenticated business-data API for a Mini App.
+Can the Mini App share the current data?:
+Technically yes, because the persistent data is in PostgreSQL. However, the Mini App should not directly connect from browser code to the database.
+Direct browser-to-PostgreSQL access would expose database credentials and could allow users to bypass Telegram authorization or access other users’ records.
+There are also several limitations in the current data model:
+No persistent copy-trading configuration table.
+No persistent withdrawals table.
+Tools account details are not stored.
+USDT is calculated rather than stored.
+Admin authorization is hardcoded in the bot source.
+Some bot conversation state exists only in memory.
+Recommended safe approach:
+Use a separate authenticated server-side API adapter for the Mini App.
+Recommended architecture:
+Telegram Mini App
+      |
+      | Telegram WebApp initData
+      v
+Mini App backend/API adapter
+      |
+      | Server-side PostgreSQL access
+      v
+Existing PostgreSQL database
+The Mini App backend should:
+Receive Telegram Mini App initData.
+Validate the Telegram WebApp signature server-side using the bot token, without exposing the token to the browser.
+Extract the authenticated Telegram user ID.
+Query PostgreSQL using that Telegram user ID.
+Return only that user’s permitted data.
+Enforce authorization on every request.
+Use parameterized queries or Drizzle ORM.
+Keep admin-only data and operations behind separate server-side authorization checks.
+A safer version would expose read-only views or a narrowly scoped API for:
+Profile
+SOL balance
+Calculated USDT value
+Profit margin
+Deposit status
+Ban status where appropriate
+The Mini App should not receive:
+Database credentials
+Bot tokens
+Session secrets
+Private keys
+Internal admin credentials
+Unfiltered database access
+Since this project was explicitly inspection-only, no API adapter was added here.
+Information needed by the new project:
+The separate Mini App project would need the following non-secret technical information:
+The PostgreSQL schema and table relationships.
+The bot_users fields needed by the Mini App:
+telegram_id
+profile_name
+registered_email
+balance_sol
+starting_balance_sol
+profit_percentage
+total_referrals
+language_code
+The deposits fields needed for deposit history or status.
+The formula and precedence rules for profit margin:
+Stored profit_percentage override first.
+Otherwise calculate from current and starting SOL balances.
+The SOL pricing behavior:
+CoinGecko source.
+One-minute cache.
+Last-known-price fallback.
+The Telegram bot username for Mini App configuration.
+The production webhook/API domain, obtained from the project’s deployment configuration.
+Server-side Telegram Mini App initData validation logic.
+Whether the Mini App should be read-only or allowed to submit:
+Deposit evidence.
+Withdrawal requests.
+Copy-trading settings.
+A secure server-side database connection or authenticated API adapter.
+The new project should obtain all credentials through its own secure secrets or integration mechanism. Secrets must not be copied into browser code or sent through chat.
+Important warnings:
+Do not connect the Mini App frontend directly to PostgreSQL.
+Do not trust a Telegram user ID supplied by the browser without validating Telegram Mini App initData.
+Do not use Telegram usernames as the primary key.
+Do not expose DATABASE_URL, the Telegram bot token, session secrets, or private keys.
+Sharing the same database is only safe when the Mini App has a server-side authorization layer.
+Existing in-memory states will not be visible to the Mini App and disappear after a bot restart.
+Deposits are recorded as pending evidence and do not automatically increase balances.
+Withdrawals are not currently persisted.
+Copy-trading targets are not currently persisted.
+The current HTTP API exposes only health status and the Telegram webhook; it is not a data API.
+Any write-capable Mini App endpoint would need strict authorization, input validation, audit logging, and protection against users modifying another user’s balance or profile.
