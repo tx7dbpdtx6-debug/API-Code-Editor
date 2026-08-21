@@ -1,0 +1,64 @@
+I am building a separate Telegram Mini App in another Replit project.
+
+Do not modify, rename, delete, migrate, restart, deploy, or reconfigure anything in this project. Do not change the bot, database, workflows, environment variables, secrets, or dependencies. Only inspect the existing project and provide a report in your response.
+
+I need to understand how a separate Mini App could safely connect to the same Telegram bot data without breaking the existing bot.
+
+Please investigate and report:
+
+1. What data storage does this bot use?
+   - PostgreSQL
+   - SQLite
+   - JSON files
+   - In-memory storage
+   - Another database/service
+   - Explain how you know.
+
+2. Where are these features implemented?
+   - User profiles: name and email
+   - SOL balance
+   - USDT balance
+   - Profit margin percentage
+   - Deposits
+   - Withdrawals
+   - Copy trading
+   - Tools
+   - Banned users
+   - Admin permissions
+   - Admin commands such as setname, setemail, setprofit, ban, and related commands
+
+3. Identify the relevant file paths, modules, functions, database tables, and fields.
+
+4. Explain how a Telegram user is identified:
+   - Telegram user ID
+   - Username
+   - Chat ID
+   - Another identifier
+   Also explain how the bot maps that Telegram identity to a user profile.
+
+5. Explain how admin users are identified and how ban checks are performed.
+
+6. Check whether the bot already exposes any HTTP API, webhook, internal service, or reusable functions that a separate Mini App could use.
+
+7. Explain whether the bot and a separate Mini App can safely share the current storage. If not, explain what would be required.
+
+8. Provide a safe integration recommendation that does not modify this project. Prefer:
+   - sharing an existing database if one exists, or
+   - exposing a separate authenticated API adapter, or
+   - another non-invasive approach.
+
+9. List the exact information that the new Mini App project would need from this project.
+
+10. Do not reveal or print any secrets, tokens, passwords, private keys, connection strings, .env values, session secrets, or credentials. Replace sensitive values with [REDACTED].
+
+At the end, provide a concise report using this structure:
+
+- Storage type:
+- User identity:
+- Admin identity:
+- Relevant features and locations:
+- Existing API/webhook:
+- Can the Mini App share the current data?:
+- Recommended safe approach:
+- Information needed by the new project:
+- Important warnings:
