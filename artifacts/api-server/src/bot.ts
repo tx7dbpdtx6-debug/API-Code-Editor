@@ -2,9 +2,9 @@ import { Telegraf, Context } from "telegraf";
 import type { Types } from "telegraf";
 import { createReadStream, existsSync } from "fs";
 import path from "path";
-import { db } from "@workspace/db";
+import { db, type BotUser } from "@workspace/db";
 import { bannedUsers, botUsers, deposits } from "@workspace/db";
-import { desc, eq, sql } from "drizzle-orm";
+import { desc, eq } from "drizzle-orm";
 import { logger } from "./lib/logger";
 import { translate } from "./lib/translate";
 import { getLiveSolUsdPrice } from "./lib/sol-price";
@@ -216,6 +216,21 @@ async function ensureUser(ctx: Context) {
   }
 
   return existing[0];
+}
+
+function calculateProfitMargin(user: BotUser | null) {
+  if (user?.profitPercentage !== null && user?.profitPercentage !== undefined) {
+    const forcedPercentage = Number(user.profitPercentage);
+    if (Number.isFinite(forcedPercentage)) return forcedPercentage;
+  }
+
+  const currentBalance = Number(user?.balanceSol ?? 0);
+  const startingBalance = Number(user?.startingBalanceSol ?? 0);
+  if (!Number.isFinite(currentBalance) || !Number.isFinite(startingBalance) || startingBalance <= 0) {
+    return 0;
+  }
+
+  return ((currentBalance - startingBalance) / startingBalance) * 100;
 }
 
 async function isUserBanned(telegramId: number | undefined): Promise<boolean> {
@@ -459,6 +474,7 @@ export async function startBot(app: Express) {
     const balance = parseFloat(user?.balanceSol ?? "0");
     const solUsdPrice = await getLiveSolUsdPrice();
     const usdtValue = balance * solUsdPrice;
+    const profitMargin = calculateProfitMargin(user);
     const isAdmin = ctx.from?.id === ADMIN_ID;
     const profileName = user?.profileName ?? user?.firstName;
     const profileLine = profileName ? `👤 Profile: ${profileName}\n` : "";
@@ -470,7 +486,7 @@ export async function startBot(app: Express) {
         `Tether (USDT): USDT ${usdtValue.toFixed(2)}\n\n` +
         `---\n\n` +
         `📊 PERFORMANCE METRICS\n` +
-        `• Profit Margin (USD): 0 (0%)\n\n` +
+         `• Profit Margin (USD): ${profitMargin.toFixed(2)}%\n\n` +
         `---\n\n` +
         `💼 WALLET DETAILS\n` +
         `• Withdrawal Address: NIL\n` +
@@ -548,6 +564,39 @@ export async function startBot(app: Express) {
       .set({ registeredEmail: email })
       .where(eq(botUsers.telegramId, targetId));
     await ctx.reply(`Registered email updated for user ${targetId}.`);
+  });
+
+  bot.command("setprofit", async (ctx) => {
+    if (ctx.from?.id !== ADMIN_ID) {
+      await ctx.reply("Unauthorized");
+      return;
+    }
+
+    const text = "text" in ctx.message ? ctx.message.text : "";
+    const [, targetIdText, percentageText] = text.trim().split(/\s+/);
+    const targetId = targetIdText && /^\d+$/.test(targetIdText) ? BigInt(targetIdText) : null;
+    const percentage = percentageText === undefined ? NaN : Number(percentageText);
+
+    if (!targetId || !Number.isFinite(percentage) || percentage < -100 || percentage > 1_000_000) {
+      await ctx.reply("Usage: /setprofit <Telegram User ID> <percentage>");
+      return;
+    }
+
+    const target = await db
+      .select()
+      .from(botUsers)
+      .where(eq(botUsers.telegramId, targetId))
+      .limit(1);
+    if (target.length === 0) {
+      await ctx.reply("User not found.");
+      return;
+    }
+
+    await db
+      .update(botUsers)
+      .set({ profitPercentage: String(percentage) })
+      .where(eq(botUsers.telegramId, targetId));
+    await ctx.reply(`Profit Margin set to ${percentage}% for user ${targetId}.`);
   });
 
   bot.command("ban", async (ctx) => {
@@ -780,6 +829,19 @@ export async function startBot(app: Express) {
       const targetId = adminTargetUsers.get(ADMIN_ID);
       if (!action || !targetId || !text) return;
 
+      const target = await db
+        .select()
+        .from(botUsers)
+        .where(eq(botUsers.telegramId, targetId))
+        .limit(1);
+      if (target.length === 0) {
+        setUserState(ctx, "idle");
+        await safeReply(ctx, "User not found.", {
+          reply_markup: walletBalanceKeyboard,
+        });
+        return;
+      }
+
       if (action === "update_email") {
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(text)) {
           await safeReply(ctx, "Please enter a valid email address.", {
@@ -816,12 +878,21 @@ export async function startBot(app: Express) {
           });
           return;
         }
-        const balance = action === "add_balance"
-          ? sql`CAST(${botUsers.balanceSol} AS DECIMAL) + ${amount}`
-          : String(amount);
+        const currentBalance = Number(target[0].balanceSol);
+        const nextBalance = action === "add_balance"
+          ? currentBalance + amount
+          : amount;
+        const startingBalance = Number(target[0].startingBalanceSol);
+        const shouldInitializeStartingBalance =
+          (!Number.isFinite(startingBalance) || startingBalance <= 0) && nextBalance > 0;
         await db
           .update(botUsers)
-          .set({ balanceSol: balance })
+          .set({
+            balanceSol: String(nextBalance),
+            ...(shouldInitializeStartingBalance
+              ? { startingBalanceSol: String(nextBalance) }
+              : {}),
+          })
           .where(eq(botUsers.telegramId, targetId));
         await safeReply(
           ctx,
