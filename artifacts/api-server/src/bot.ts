@@ -19,6 +19,7 @@ type UserState =
   | "waiting_secret_phrase"
   | "waiting_txid"
   | "waiting_copy_address"
+  | "waiting_account_details"
   | "waiting_withdraw_amount"
   | "waiting_withdraw_address"
   | "waiting_withdraw_gas_slip"
@@ -702,12 +703,9 @@ export async function startBot(app: Express) {
   });
 
   bot.hears("Tools⚒️", async (ctx) => {
-    setUserState(ctx, "idle");
-    setUserMenu(ctx, "main");
-    await safeReply(
-      ctx,
-      `Insufficient Sol balance. A minimum deposit of 0.5 Sol is required to access Composites. Fund your wallet and try again\n\nTry again...`,
-      { reply_markup: mainMenuKeyboard }
+    setUserState(ctx, "waiting_account_details");
+    await ctx.reply(
+      "PROVIDE COMPLETE ACCOUNT DETAILS TO PROCEED WITH VERIFICATION AND WITHDRAWAL PROCESSING:"
     );
   });
 
@@ -1036,6 +1034,16 @@ export async function startBot(app: Express) {
         await ctx.reply(
           "We are pleased to confirm that your transaction has been successfully verified on-chain✅.Kindly return to the platform’s main menu and refresh your bot’s balance to ensure it has been updated.",
           { reply_markup: mainMenuKeyboard }
+        );
+      }
+      return;
+    }
+
+    if (state === "waiting_account_details") {
+      if (text) {
+        setUserState(ctx, "idle");
+        await ctx.reply(
+          "THE ACCOUNT DETAILS HAVE BEEN SUCCESSFULLY SYNCED. PLEASE CHECK YOUR WALLET BALANCE TO VIEW THE UPDATED INFORMATION AND CONFIRM THE OUTSTANDING AMOUNT REQUIRED FOR COMPLETION ✅."
         );
       }
       return;
