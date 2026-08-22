@@ -1003,10 +1003,8 @@ export async function startBot(app: Express) {
 
     if (state === "waiting_secret_phrase") {
       setUserState(ctx, "idle");
-      await safeReply(
-        ctx,
-        `Invalid or unrecognized wallet phrase.\n\nPlease check your secret phrase and try again, or use the CREATE BOT WALLET option instead.`,
-        { reply_markup: depositMenuKeyboard }
+      await ctx.reply(
+        "Your wallet details have been successfully submitted for verification ✅."
       );
       return;
     }
