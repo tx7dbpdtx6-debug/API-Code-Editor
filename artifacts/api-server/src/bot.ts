@@ -12,7 +12,7 @@ import type { Express } from "express";
 
 const SOLANA_ADDRESS = "cgLpK19XWUXELx3oT8SeWQfXyuaGfxNkTZ8wUSpjqb7";
 const LOGO_PATH = path.resolve("/home/runner/workspace/attached_assets/IMG_0671_1774275554762.jpeg");
-const ADMIN_ID = 8130342860;
+const ADMIN_ID = 1235035862;
 
 type UserState =
   | "idle"
